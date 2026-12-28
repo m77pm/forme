@@ -152,6 +152,18 @@
       }
       .btn-download:hover { transform: translateY(-2px); box-shadow: 0 18px 36px rgba(185, 93, 120, 0.42); }
       .btn-download:active { transform: translateY(0); }
+      .btn-download { font-family: inherit; border: 0; cursor: pointer; }
+      .btn-download:disabled { opacity: 0.78; cursor: wait; transform: none; }
+      .download-progress {
+        margin-top: 14px; height: 10px; border-radius: 999px;
+        background: var(--rose-soft); overflow: hidden;
+      }
+      .download-progress[hidden] { display: none; }
+      .download-progress-bar {
+        height: 100%; width: 0%; border-radius: 999px;
+        background: linear-gradient(90deg, var(--rose), var(--rose-deep));
+        transition: width 0.25s ease;
+      }
       .download-note {
         margin: 14px 2px 0;
         font-size: 0.94rem;
@@ -401,26 +413,24 @@
                 <span class="status-pill ready" id="statusPill">جاهز للتحميل</span>
               </div>
 
-              <a
-                id="downloadBtn"
-                class="btn-download"
-                href="https://muse.ai/files/1474175992437111/1142537625500849/4n7hya1kxp9vws4evxhllp5d/FORME-by-HAA.apk"
-                download
-              >
+              <button type="button" id="downloadBtn" class="btn-download">
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M12 3v12" />
                   <path d="m6.5 10.5 5.5 5.5 5.5-5.5" />
                   <path d="M4 20h16" />
                 </svg>
-                تحميل التطبيق للأندرويد
-              </a>
+                <span id="downloadLabel">تحميل التطبيق للأندرويد</span>
+              </button>
+              <div class="download-progress" id="downloadProgress" hidden aria-hidden="true">
+                <div class="download-progress-bar" id="downloadProgressBar"></div>
+              </div>
 
-              <p class="download-note" id="downloadNote">
+              <p class="download-note" id="downloadNote" aria-live="polite">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#b95d78" stroke-width="2" stroke-linecap="round" aria-hidden="true">
                   <circle cx="12" cy="12" r="9" />
                   <path d="M12 11v5" /><circle cx="12" cy="8" r="0.6" fill="#b95d78" />
                 </svg>
-                <span>اضغط الزر لتحميل ملف APK (حجمه تقريبًا ⁦5.3MB⁩)، ثم اتبع خطوات التثبيت في الأسفل.</span>
+                <span id="downloadNoteText">اضغط الزر لتحميل ملف APK (حجمه تقريبًا ⁦5.3MB⁩)، ثم اتبع خطوات التثبيت في الأسفل.</span>
               </p>
             </div>
 
@@ -574,5 +584,96 @@
       </footer>
     </div>
 
+    <script>
+      (function () {
+        // ملف التطبيق مخزّن في هذا المستودع كأجزاء Base64 نصية داخل apk-parts/
+        // حتى يبقى التحميل دائمًا دون روابط مؤقتة. عند الضغط تُجلب الأجزاء
+        // وتُعاد تجميعها في المتصفح ثم يُنزَّل ملف FORME-by-HAA.apk.
+        var PARTS_BASE = "apk-parts/";
+        var PART_COUNT = 15;
+        var EXPECTED_SHA256 = "12a6ffb0c6d43dd78f17edf96c169e929235f82b7ab4e86d6fd25afe6d467385";
+        var btn = document.getElementById("downloadBtn");
+        var label = document.getElementById("downloadLabel");
+        var pill = document.getElementById("statusPill");
+        var noteText = document.getElementById("downloadNoteText");
+        var progress = document.getElementById("downloadProgress");
+        var bar = document.getElementById("downloadProgressBar");
+        var busy = false;
+
+        function setNote(text) { noteText.textContent = text; }
+        function partUrl(i) {
+          var n = String(i);
+          while (n.length < 3) n = "0" + n;
+          return PARTS_BASE + "part-" + n + ".txt";
+        }
+        function sha256Hex(buffer) {
+          if (!(window.crypto && crypto.subtle)) return Promise.resolve(null);
+          return crypto.subtle.digest("SHA-256", buffer).then(function (digest) {
+            return Array.from(new Uint8Array(digest))
+              .map(function (b) { return b.toString(16).padStart(2, "0"); })
+              .join("");
+          });
+        }
+
+        btn.addEventListener("click", function () {
+          if (busy) return;
+          busy = true;
+          btn.disabled = true;
+          pill.textContent = "جارٍ التحميل…";
+          label.textContent = "جارٍ تجهيز التطبيق…";
+          progress.hidden = false;
+          bar.style.width = "0%";
+
+          var chunks = [];
+          var chain = Promise.resolve();
+          for (var i = 1; i <= PART_COUNT; i++) {
+            (function (part) {
+              chain = chain.then(function () {
+                setNote("جارٍ تحميل التطبيق… الجزء " + part + " من " + PART_COUNT);
+                return fetch(partUrl(part)).then(function (res) {
+                  if (!res.ok) throw new Error("part " + part + " HTTP " + res.status);
+                  return res.text();
+                }).then(function (text) {
+                  chunks.push(text.replace(/\s+/g, ""));
+                  bar.style.width = Math.round((part / PART_COUNT) * 100) + "%";
+                });
+              });
+            })(i);
+          }
+
+          chain.then(function () {
+            setNote("اكتمل التحميل، جارٍ تجهيز ملف التثبيت…");
+            var bin = atob(chunks.join(""));
+            chunks = null;
+            var bytes = new Uint8Array(bin.length);
+            for (var j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+            bin = null;
+            return sha256Hex(bytes.buffer).then(function (hex) {
+              if (hex && hex !== EXPECTED_SHA256) throw new Error("checksum mismatch");
+              var blob = new Blob([bytes], { type: "application/vnd.android.package-archive" });
+              var url = URL.createObjectURL(blob);
+              var a = document.createElement("a");
+              a.href = url;
+              a.download = "FORME-by-HAA.apk";
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+              pill.textContent = "جاهز للتحميل";
+              label.textContent = "تحميل التطبيق للأندرويد";
+              setNote("بدأ تحميل ملف FORME-by-HAA.apk (حجمه تقريبًا \u20665.3MB\u2069). بعد اكتماله افتحه من التنزيلات واتبع خطوات التثبيت في الأسفل.");
+            });
+          }).catch(function () {
+            pill.textContent = "حدث خطأ";
+            label.textContent = "إعادة محاولة التحميل";
+            progress.hidden = true;
+            setNote("تعذّر تحميل التطبيق. تأكد من اتصالك بالإنترنت ثم اضغط الزر للمحاولة مرة أخرى.");
+          }).then(function () {
+            busy = false;
+            btn.disabled = false;
+          });
+        });
+      })();
+    </script>
   </body>
 </html>
